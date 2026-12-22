@@ -392,4 +392,123 @@ HTTP/1.1 400 Bad Request
 внутренняя ошибка: pool timed out while waiting for an open connection
 ```
 
-Теперь данные сохраняются между перезапусками сервера, а работа с базой данных собрана в одном месте. В следующем модуле вернёмся к Axum и разберём его возможности, которые понадобятся в реальном приложении.
+## Практика
+
+Добавим маршрут `PATCH /features/{key}`, который меняет процент раскатки фичи. Так фичу постепенно раскатывают на всех пользователей: сначала 10%, потом 50%, потом 100%. Изменение затронет все три слоя.
+
+Модель описывает тело запроса и проверяет его:
+
+```rust
+// src/models.rs
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RolloutUpdate {
+    pub rollout_percentage: i32,
+}
+
+impl RolloutUpdate {
+    pub fn validate(&self) -> Result<(), AppError> {
+        if !(0..=100).contains(&self.rollout_percentage) {
+            let reason = "процент раскатки должен быть от 0 до 100";
+            return Err(AppError::Validation(reason.to_string()));
+        }
+        Ok(())
+    }
+}
+```
+
+Репозиторий обновляет строку и возвращает её новое состояние:
+
+```rust
+// src/repository.rs
+impl FeatureRepository {
+    ...
+    pub async fn set_rollout(
+        &self,
+        key: &str,
+        rollout_percentage: i32,
+    ) -> Result<Option<Feature>, AppError> {
+        let feature = sqlx::query_as!(
+            Feature,
+            "UPDATE features SET rollout_percentage = $2
+             WHERE key = $1
+             RETURNING id, key, description, is_active,
+                       rollout_percentage",
+            key,
+            rollout_percentage
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(feature)
+    }
+}
+```
+
+Хендлер связывает их вместе:
+
+```rust
+// src/handlers.rs
+pub async fn update_rollout(
+    State(repo): State<FeatureRepository>,
+    Path(key): Path<String>,
+    Json(update): Json<RolloutUpdate>,
+) -> Result<Json<Feature>, AppError> {
+    update.validate()?;
+    let feature = repo
+        .set_rollout(&key, update.rollout_percentage)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    Ok(Json(feature))
+}
+```
+
+Новый метод добавляется к уже существующему маршруту:
+
+```rust
+// src/main.rs
+.route(
+    "/features/{key}",
+    get(handlers::get_feature)
+        .patch(handlers::update_rollout)
+        .delete(handlers::delete_feature),
+)
+```
+
+И проверка:
+
+```bash
+curl -i -X PATCH -H 'content-type: application/json' \
+    -d '{"rollout_percentage":50}' \
+    http://127.0.0.1:3000/features/new-dashboard
+```
+
+```text
+HTTP/1.1 200 OK
+content-type: application/json
+content-length: 149
+date: Sat, 19 Dec 2026 10:36:48 GMT
+
+{"id":1,"key":"new-dashboard",
+"description":"Новый интерфейс личного кабинета",
+"is_active":true,"rollout_percentage":50}
+```
+
+Для неизвестной фичи сервер вернёт `404`, а для процента вне диапазона — `400`:
+
+```bash
+curl -i -X PATCH -H 'content-type: application/json' \
+    -d '{"rollout_percentage":150}' \
+    http://127.0.0.1:3000/features/new-dashboard
+```
+
+```text
+HTTP/1.1 400 Bad Request
+content-type: application/json
+content-length: 120
+date: Sat, 19 Dec 2026 10:36:48 GMT
+
+{"error":"некорректные данные: процент раскатки должен быть
+от 0 до 100"}
+```
+
+Теперь данные сохраняются между перезапусками сервера, а работа с базой данных собрана в одном месте. В следующей главе применим это на практике и переведём на PostgreSQL API пиццерии из первого модуля.
