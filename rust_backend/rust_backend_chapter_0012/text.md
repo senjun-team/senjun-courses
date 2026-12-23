@@ -320,7 +320,7 @@ async fn health() -> Json<Value> {
 
 Функция `count_tasks_and_workers` та же, что в разделе про `json!`.
 
-Проверка:
+И проверка:
 
 ```bash
 curl -i http://127.0.0.1:3000/health
