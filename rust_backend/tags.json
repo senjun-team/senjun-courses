@@ -2,7 +2,7 @@
     "title": "Rust: бэкенд на Axum",
     "version": "Axum 0.8",
     "url": "https://github.com/tokio-rs/axum",
-    "chapters": "14 глав",
+    "chapters": "26 глав",
     "projects": [
         {
             "name": "Discord — мессенджер",
